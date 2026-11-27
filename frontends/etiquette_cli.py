@@ -124,10 +124,10 @@ def get_albums_from_args(args):
 def search_in_cwd(**kwargs):
     load_photodb()
     cwd = pathclass.cwd()
-    return photodb.search(
+    return list(photodb.search(
         within_directory=cwd,
         **kwargs,
-    ).results
+    ).results)
 
 def search_by_argparse(args, yield_albums=False, yield_photos=False):
     return search_in_cwd(
@@ -1710,6 +1710,10 @@ def main(argv):
         ''',
     )
     p_tag_list.set_defaults(func=tag_list_argparse)
+
+    ################################################################################################
+
+    # p_sponsorblock = subparsers.add_parser()
 
     ##
 

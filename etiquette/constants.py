@@ -215,9 +215,6 @@ CREATE TABLE IF NOT EXISTS user_permissions(
 CREATE INDEX IF NOT EXISTS index_user_permissions_userid on user_permissions(userid);
 '''
 
-SQL_COLUMNS = sqlhelpers.extract_table_column_map(DB_INIT)
-SQL_INDEX = sqlhelpers.reverse_table_column_map(SQL_COLUMNS)
-
 ALLOWED_ORDERBY_COLUMNS = {
     'area',
     'basename',

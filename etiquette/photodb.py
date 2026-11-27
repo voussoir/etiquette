@@ -145,7 +145,7 @@ class PDBAlbumMixin:
         if albums is not None:
             album_ids = sqlhelpers.listify(a.id for a in albums)
             query += f' AND albumid IN {album_ids}'
-        self.execute(query)
+        self.execute_write(query)
         yield from directories
 
     @worms.atomic
@@ -1152,7 +1152,27 @@ class PhotoDB(
         # DATABASE / WORMS
         self._create = create
         self._skip_version_check = skip_version_check
-        self._init_sql()
+        if self.ephemeral:
+            existing_database = False
+            self.connect(':memory:')
+            self._first_time_setup()
+
+        else:
+            self.database_filepath = self.data_directory.with_child(constants.DEFAULT_DBNAME)
+            existing_database = self.database_filepath.exists
+
+            if not existing_database and not self._create:
+                msg = f'"{self.database_filepath.absolute_path}" does not exist and create is off.'
+                raise FileNotFoundError(msg)
+
+            self.data_directory.makedirs(exist_ok=True)
+            self.connect(self.database_filepath)
+
+            if existing_database:
+                if not self._skip_version_check:
+                    self._check_version()
+            else:
+                self._first_time_setup()
 
         # THUMBNAIL DIRECTORY
         self.thumbnail_directory = self.data_directory.with_child(constants.DEFAULT_THUMBDIR)
@@ -1166,7 +1186,6 @@ class PhotoDB(
         self.load_config()
 
         # WORMS
-        self._init_column_index()
         self._init_caches()
 
     def _check_version(self):
@@ -1174,7 +1193,7 @@ class PhotoDB(
         Compare database's user_version against constants.DATABASE_VERSION,
         raising exceptions.DatabaseOutOfDate if not correct.
         '''
-        existing = self.pragma_read('user_version')
+        existing = self.pragma_read_one('user_version')
         if existing != constants.DATABASE_VERSION:
             raise exceptions.DatabaseOutOfDate(
                 existing=existing,
@@ -1185,9 +1204,8 @@ class PhotoDB(
     def _first_time_setup(self):
         log.info('Running first-time database setup.')
         with self.transaction:
-            self._load_pragmas()
+            self.execute_script(constants.DB_INIT)
             self.pragma_write('user_version', constants.DATABASE_VERSION)
-            self.executescript(constants.DB_INIT)
 
     def _init_caches(self):
         self.caches = {
@@ -1198,42 +1216,6 @@ class PhotoDB(
             objects.User: cacheclass.Cache(maxlen=self.config['cache_size']['user']),
             'tag_exports': cacheclass.Cache(maxlen=100),
         }
-
-    def _init_column_index(self):
-        self.COLUMNS = constants.SQL_COLUMNS
-        self.COLUMN_INDEX = constants.SQL_INDEX
-
-    def _init_sql(self):
-        if self.ephemeral:
-            existing_database = False
-            self.sql_write = self._make_sqlite_write_connection(':memory:')
-            self.sql_read = self._make_sqlite_read_connection(':memory:')
-            self._first_time_setup()
-            return
-
-        self.database_filepath = self.data_directory.with_child(constants.DEFAULT_DBNAME)
-        existing_database = self.database_filepath.exists
-
-        if not existing_database and not self._create:
-            msg = f'"{self.database_filepath.absolute_path}" does not exist and create is off.'
-            raise FileNotFoundError(msg)
-
-        self.data_directory.makedirs(exist_ok=True)
-        self.sql_write = self._make_sqlite_write_connection(self.database_filepath)
-        self.sql_read = self._make_sqlite_read_connection(self.database_filepath)
-
-        if existing_database:
-            if not self._skip_version_check:
-                self._check_version()
-            with self.transaction:
-                self._load_pragmas()
-        else:
-            self._first_time_setup()
-
-    def _load_pragmas(self):
-        log.debug('Reloading pragmas.')
-        self.pragma_write('cache_size', 10000)
-        self.pragma_write('foreign_keys', 'on')
 
     # Will add -> PhotoDB when forward references are supported
     @classmethod
@@ -1270,9 +1252,6 @@ class PhotoDB(
 
         return photodb
 
-    def __del__(self):
-        self.close()
-
     def __repr__(self):
         if self.ephemeral:
             return 'PhotoDB(ephemeral=True)'
@@ -1298,7 +1277,7 @@ class PhotoDB(
         length = self.config['id_bits']
         for retry in range(10):
             id = RNG.getrandbits(length)
-            if not self.exists(f'SELECT 1 FROM {table} WHERE id == ?', [id]):
+            if not self.select_exists(f'SELECT 1 FROM {table} WHERE id == ?', [id]):
                 return id
         raise exceptions.GenerateIDFailed(table=table)
 

@@ -49,41 +49,39 @@ class Migrator:
         # be pointing to the version of B which has not been reconstructed yet,
         # which is about to get renamed to B_old and then A's reference will be
         # broken.
-        self.photodb.pragma_write('foreign_keys', 'OFF')
 
         for (name, query) in self.indices:
-            self.photodb.execute(f'DROP INDEX {name}')
+            self.photodb.execute_write(f'DROP INDEX {name}')
 
         self.tables = {name: table for (name, table) in self.tables.items() if len(table) > 0}
 
         for name in self.tables.keys():
             if name not in self.existing_tables:
                 continue
-            self.photodb.execute(f'ALTER TABLE {name} RENAME TO {name}_old')
+            self.photodb.execute_write(f'ALTER TABLE {name} RENAME TO {name}_old')
 
         for (name, table) in self.tables.items():
             log.debug(table['create'])
-            self.photodb.execute(table['create'])
+            self.photodb.execute_write(table['create'])
 
         for (name, table) in self.tables.items():
             log.debug(table['transfer'])
-            self.photodb.execute(table['transfer'])
+            self.photodb.execute_write(table['transfer'])
 
         for (name, query) in self.tables.items():
             if name not in self.existing_tables:
                 continue
-            self.photodb.execute(f'DROP TABLE {name}_old')
+            self.photodb.execute_write(f'DROP TABLE {name}_old')
 
         for (name, query) in self.indices:
-            self.photodb.execute(query)
-        self.photodb.pragma_write('foreign_keys', 'ON')
+            self.photodb.execute_write(query)
 
 def upgrade_1_to_2(photodb):
     '''
     In this version, a column `tagged_at` was added to the Photos table, to keep
     track of the last time the photo's tags were edited (added or removed).
     '''
-    photodb.execute('ALTER TABLE photos ADD COLUMN tagged_at INT')
+    photodb.execute_write('ALTER TABLE photos ADD COLUMN tagged_at INT')
 
 def upgrade_2_to_3(photodb):
     '''
@@ -91,7 +89,7 @@ def upgrade_2_to_3(photodb):
     with id, username, password hash, and a timestamp.
     Plus some indices.
     '''
-    photodb.executescript('''
+    photodb.execute_script('''
     CREATE TABLE users(
         id TEXT,
         username TEXT COLLATE NOCASE,
@@ -108,7 +106,7 @@ def upgrade_3_to_4(photodb):
     '''
     Add an `author_id` column to Photos.
     '''
-    photodb.executescript('''
+    photodb.execute_script('''
     ALTER TABLE photos ADD COLUMN author_id TEXT;
 
     CREATE INDEX IF NOT EXISTS index_photo_author ON photos(author_id);
@@ -118,7 +116,7 @@ def upgrade_4_to_5(photodb):
     '''
     Add table `bookmarks` and its indices.
     '''
-    photodb.executescript('''
+    photodb.execute_script('''
     CREATE TABLE bookmarks(
         id TEXT,
         title TEXT,
@@ -143,15 +141,14 @@ def upgrade_5_to_6(photodb):
       into `album_group_rel`
     - Gives albums their own last_id value, starting with the current tag value.
     '''
-    photodb.execute('BEGIN')
     # 1. Start the id_numbers.albums value at the tags value so that the number
     # can continue to increment safely and separately, instead of starting at
     # zero and bumping into existing albums.
     last_id = photodb.select_one_value('SELECT last_id FROM id_numbers WHERE tab == "tags"')
-    photodb.execute('INSERT INTO id_numbers VALUES("albums", ?)', [last_id])
+    photodb.execute_write('INSERT INTO id_numbers VALUES("albums", ?)', [last_id])
 
     # 2. Now's a good chance to rename 'index_grouprel' to 'index_taggroup'.
-    photodb.executescript('''
+    photodb.execute_script('''
     DROP INDEX IF EXISTS index_grouprel_parentid;
     DROP INDEX IF EXISTS index_grouprel_memberid;
     CREATE INDEX index_taggroup_parentid ON tag_group_rel(parentid);
@@ -160,7 +157,7 @@ def upgrade_5_to_6(photodb):
 
     # 3. All of the album group relationships need to be moved into their
     # own table, out of tag_group_rel
-    photodb.executescript('''
+    photodb.execute_script('''
     CREATE TABLE album_group_rel(parentid TEXT, memberid TEXT);
     CREATE INDEX index_albumgroup_parentid ON album_group_rel(parentid);
     CREATE INDEX index_albumgroup_memberid ON album_group_rel(memberid);
@@ -176,11 +173,11 @@ def upgrade_5_to_6(photodb):
             continue
 
         for grouprel in grouprels:
-            photodb.execute('INSERT INTO album_group_rel VALUES(?, ?)', grouprel)
+            photodb.execute_write('INSERT INTO album_group_rel VALUES(?, ?)', grouprel)
 
         query = 'DELETE FROM tag_group_rel WHERE parentid == ? OR memberid == ?'
         bindings = [album_id, album_id]
-        photodb.execute(query, bindings)
+        photodb.execute_write(query, bindings)
 
 def upgrade_6_to_7(photodb):
     '''
@@ -190,11 +187,10 @@ def upgrade_6_to_7(photodb):
 
     Most of the indices were renamed.
     '''
-    photodb.execute('BEGIN')
     query = 'SELECT name FROM sqlite_master WHERE type == "index" AND name NOT LIKE "sqlite_%"'
     indices = photodb.select_column(query)
     for index in indices:
-        photodb.execute(f'DROP INDEX {index}')
+        photodb.execute_write(f'DROP INDEX {index}')
 
     m = Migrator(photodb)
     m.tables['album_associated_directories']['create'] = '''
@@ -228,7 +224,7 @@ def upgrade_6_to_7(photodb):
 
     m.go()
 
-    photodb.executescript('''
+    photodb.execute_script('''
     CREATE INDEX IF NOT EXISTS index_album_associated_directories_albumid on
         album_associated_directories(albumid);
     CREATE INDEX IF NOT EXISTS index_album_associated_directories_directory on
@@ -262,13 +258,13 @@ def upgrade_7_to_8(photodb):
     '''
     Give the Tags table a description field.
     '''
-    photodb.executescript('ALTER TABLE tags ADD COLUMN description TEXT')
+    photodb.execute_script('ALTER TABLE tags ADD COLUMN description TEXT')
 
 def upgrade_8_to_9(photodb):
     '''
     Give the Photos table a searchhidden field.
     '''
-    photodb.executescript('''
+    photodb.execute_script('''
     ALTER TABLE photos ADD COLUMN searchhidden INT;
 
     UPDATE photos SET searchhidden = 0;
@@ -283,8 +279,7 @@ def upgrade_9_to_10(photodb):
     Previously, the stored path was unnecessarily high and contained the PDB's
     data_directory, reducing portability.
     '''
-    photodb.execute('BEGIN')
-    photos = list(photodb.search(has_thumbnail=True, is_searchhidden=None, yield_albums=False))
+    photos = list(photodb.search(has_thumbnail=True, is_searchhidden=None, yield_albums=False).results)
 
     # Since we're doing it all at once, I'm going to cheat and skip the
     # relative_to() calculation.
@@ -293,7 +288,7 @@ def upgrade_9_to_10(photodb):
         new_thumbnail_path = photo.make_thumbnail_filepath()
         new_thumbnail_path = new_thumbnail_path.absolute_path
         new_thumbnail_path = '.' + new_thumbnail_path.replace(thumbnail_dir, '')
-        photodb.execute(
+        photodb.execute_write(
             'UPDATE photos SET thumbnail = ? WHERE id == ?',
             [new_thumbnail_path, photo.id]
         )
@@ -349,7 +344,7 @@ def upgrade_11_to_12(photodb):
     improve the speed of individual relation searching, important for the
     new intersection-based search.
     '''
-    photodb.execute('''
+    photodb.execute_write('''
     CREATE INDEX IF NOT EXISTS index_photo_tag_rel_photoid_tagid on photo_tag_rel(photoid, tagid);
     ''')
 
@@ -376,6 +371,7 @@ def upgrade_12_to_13(photodb):
         created
     FROM users_old;
     '''
+    m.go()
 
 def upgrade_13_to_14(photodb):
     '''
@@ -434,7 +430,7 @@ def upgrade_14_to_15(photodb):
 
     m.go()
 
-    photodb.execute('CREATE INDEX index_photos_dev_ino ON photos(dev_ino);')
+    photodb.execute_write('CREATE INDEX index_photos_dev_ino ON photos(dev_ino);')
 
     for photo in photodb.get_photos_by_recent():
         if not photo.real_path.is_file:
@@ -444,7 +440,7 @@ def upgrade_14_to_15(photodb):
         if dev == 0 or ino == 0:
             continue
         dev_ino = f'{dev},{ino}'
-        photodb.execute('UPDATE photos SET dev_ino = ? WHERE id == ?', [dev_ino, photo.id])
+        photodb.execute_write('UPDATE photos SET dev_ino = ? WHERE id == ?', [dev_ino, photo.id])
 
 def upgrade_15_to_16(photodb):
     '''
@@ -499,7 +495,7 @@ def upgrade_15_to_16(photodb):
 
     for (id, filepath) in photodb.select('SELECT id, filepath FROM photos'):
         basename = os.path.basename(filepath)
-        photodb.execute('UPDATE photos SET basename = ? WHERE id == ?', [basename, id])
+        photodb.execute_write('UPDATE photos SET basename = ? WHERE id == ?', [basename, id])
 
 def upgrade_16_to_17(photodb):
     '''
@@ -664,9 +660,9 @@ def upgrade_19_to_20(photodb):
         else:
             os.rmdir(new)
 
-    photodb.execute('UPDATE photos SET thumbnail = REPLACE(thumbnail, "/site_thumbnails/", "/thumbnails/")')
-    photodb.execute('UPDATE photos SET thumbnail = REPLACE(thumbnail, "\\site_thumbnails\\", "\\thumbnails\\")')
-    photodb.on_commit_queue.append({'action': os.rename, 'args': (old, new)})
+    photodb.execute_write('UPDATE photos SET thumbnail = REPLACE(thumbnail, "/site_thumbnails/", "/thumbnails/")')
+    photodb.execute_write('UPDATE photos SET thumbnail = REPLACE(thumbnail, "\\site_thumbnails\\", "\\thumbnails\\")')
+    os.rename(old, new)
 
 def upgrade_20_to_21(photodb):
     '''
@@ -803,11 +799,11 @@ def upgrade_20_to_21(photodb):
     for user in users:
         old_id = user.id
         new_id = photodb.generate_id(etiquette.objects.User)
-        photodb.execute('UPDATE users SET id = ? WHERE id = ?', [new_id, old_id])
-        photodb.execute('UPDATE albums SET author_id = ? WHERE author_id = ?', [new_id, old_id])
-        photodb.execute('UPDATE bookmarks SET author_id = ? WHERE author_id = ?', [new_id, old_id])
-        photodb.execute('UPDATE photos SET author_id = ? WHERE author_id = ?', [new_id, old_id])
-        photodb.execute('UPDATE tags SET author_id = ? WHERE author_id = ?', [new_id, old_id])
+        photodb.execute_write('UPDATE users SET id = ? WHERE id = ?', [new_id, old_id])
+        photodb.execute_write('UPDATE albums SET author_id = ? WHERE author_id = ?', [new_id, old_id])
+        photodb.execute_write('UPDATE bookmarks SET author_id = ? WHERE author_id = ?', [new_id, old_id])
+        photodb.execute_write('UPDATE photos SET author_id = ? WHERE author_id = ?', [new_id, old_id])
+        photodb.execute_write('UPDATE tags SET author_id = ? WHERE author_id = ?', [new_id, old_id])
 
     def movethumbnail(old_thumbnail, new_thumbnail):
         new_thumbnail.parent.makedirs(exist_ok=True)
@@ -885,8 +881,8 @@ def upgrade_21_to_22(photodb):
 
     m.go()
 
-    photodb.execute('DROP INDEX IF EXISTS index_photos_override_filename')
-    photodb.execute('CREATE INDEX IF NOT EXISTS index_photos_basename on photos(basename COLLATE NOCASE)')
+    photodb.execute_write('DROP INDEX IF EXISTS index_photos_override_filename')
+    photodb.execute_write('CREATE INDEX IF NOT EXISTS index_photos_basename on photos(basename COLLATE NOCASE)')
 
 def upgrade_22_to_23(photodb):
     '''
@@ -1004,7 +1000,7 @@ def upgrade_23_to_24(photodb):
     In this version, thumbnail files were moved into the database as BLOBs.
     '''
     thumbnail_directory = photodb.data_directory.with_child(etiquette.constants.DEFAULT_THUMBDIR)
-    photodb.execute('''
+    photodb.execute_write('''
         CREATE TABLE IF NOT EXISTS photo_thumbnails(
         photoid INT PRIMARY KEY NOT NULL,
         thumbnail BLOB NOT NULL,
@@ -1012,7 +1008,7 @@ def upgrade_23_to_24(photodb):
         FOREIGN KEY(photoid) REFERENCES photos(id)
         )
     ''')
-    photodb.execute('''
+    photodb.execute_write('''
         CREATE INDEX IF NOT EXISTS index_photo_thumbnails_photoid on photo_thumbnails(photoid)
     ''')
     thumbnails = photodb.select('SELECT id, thumbnail FROM photos WHERE thumbnail IS NOT NULL')
@@ -1028,7 +1024,7 @@ def upgrade_23_to_24(photodb):
         }
         photodb.insert(table='photo_thumbnails', pairs=pairs)
 
-    photodb.execute('ALTER TABLE photos DROP COLUMN thumbnail')
+    photodb.execute_write('ALTER TABLE photos DROP COLUMN thumbnail')
 
 def upgrade_24_to_25(photodb):
     '''
@@ -1063,7 +1059,7 @@ def upgrade_25_to_26(photodb):
     '''
     In this version, the `user_permissions` table was added.
     '''
-    photodb.execute('''
+    photodb.execute_write('''
     CREATE TABLE IF NOT EXISTS user_permissions(
         userid TEXT NOT NULL,
         permission TEXT NOT NULL,
@@ -1072,7 +1068,7 @@ def upgrade_25_to_26(photodb):
         FOREIGN KEY(userid) REFERENCES users(id)
     );
     ''')
-    photodb.execute('''
+    photodb.execute_write('''
     CREATE INDEX IF NOT EXISTS index_user_permissions_userid on user_permissions(userid);
     ''')
 
@@ -1083,7 +1079,7 @@ def upgrade_all(data_directory):
     '''
     photodb = etiquette.photodb.PhotoDB(data_directory, create=False, skip_version_check=True)
 
-    current_version = photodb.pragma_read('user_version')
+    current_version = photodb.pragma_read_one('user_version')
     needed_version = etiquette.constants.DATABASE_VERSION
 
     if current_version == needed_version:
@@ -1096,11 +1092,12 @@ def upgrade_all(data_directory):
         upgrade_function = 'upgrade_%d_to_%d' % (current_version, version_number)
         upgrade_function = eval(upgrade_function)
 
-        photodb.pragma_write('journal_mode', 'wal')
+        photodb.pragma_write('journal_mode', 'WAL')
+        photodb.pragma_write('foreign_keys', 'OFF')
         with photodb.transaction:
-            photodb.pragma_write('foreign_keys', 'ON')
             upgrade_function(photodb)
             photodb.pragma_write('user_version', version_number)
+        photodb.pragma_write('foreign_keys', 'ON')
 
         current_version = version_number
     photodb.close()

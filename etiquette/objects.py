@@ -1240,7 +1240,7 @@ class Photo(ObjectBase):
     def has_thumbnail(self) -> bool:
         if self._has_thumbnail is not None:
             return self._has_thumbnail
-        self._has_thumbnail = self.photodb.exists('SELECT 1 FROM photo_thumbnails WHERE photoid = ?', [self.id])
+        self._has_thumbnail = self.photodb.select_exists('SELECT 1 FROM photo_thumbnails WHERE photoid = ?', [self.id])
         return self._has_thumbnail
 
     def jsonify(self, include_albums=True, include_tags=True) -> dict:
@@ -1466,7 +1466,7 @@ class Photo(ObjectBase):
         WHERE photoid == "{self.id}"
         AND tagid IN {sqlhelpers.listify(tag.id for tag in tags)}
         '''
-        self.photodb.execute(query)
+        self.photodb.execute_write(query)
 
         data = {
             'id': self.id,
@@ -1600,7 +1600,7 @@ class Photo(ObjectBase):
             'thumbnail': blob,
             'created': timetools.now().timestamp(),
         }
-        if self.photodb.exists('SELECT 1 FROM photo_thumbnails WHERE photoid = ?', [self.id]):
+        if self.photodb.select_exists('SELECT 1 FROM photo_thumbnails WHERE photoid = ?', [self.id]):
             self.photodb.update(table='photo_thumbnails', pairs=pairs, where_key='photoid')
         else:
             self.photodb.insert(table='photo_thumbnails', pairs=pairs)
@@ -2065,7 +2065,7 @@ class Search:
         self.explain = self.photodb.explain(query, bindings)
 
         log.loud(self.explain)
-        generator = self.photodb.select(self.query, self.bindings)
+        generator = self.photodb.select_generator(self.query, self.bindings)
         seen_albums = set()
         offset = kwargs.offset
         for row in generator:
@@ -2107,6 +2107,7 @@ class Search:
         else:
             self.more_after_limit = True
 
+        generator.close()
         self.generator_exhausted = True
         self.end_time = time.perf_counter()
         log.debug('Search took %s.', self.end_time - self.start_time)
@@ -2176,12 +2177,8 @@ class Tag(ObjectBase, GroupableMixin):
 
         name = name.lower()
         name = stringtools.remove_control_characters(name)
-        name = re.sub(r'\s+', ' ', name)
-        name = name.strip(' .+')
-        name = name.split('+')[0].split('.')[-1]
-        name = name.replace('-', '_')
-        name = name.replace(' ', '_')
-        name = name.replace('=', '')
+        name = re.sub(r'[\+\.\-\s\=]+', '_', name)
+        name = name.strip('_')
         # name = ''.join(c for c in name if c in valid_chars)
 
         if min_length is not None and len(name) < min_length:
@@ -2305,7 +2302,7 @@ class Tag(ObjectBase, GroupableMixin):
             AND photoid IN {sqlhelpers.listify(replace_photoids)}
             '''
             bindings = [mastertag.id, self.id]
-            self.photodb.execute(query, bindings)
+            self.photodb.execute_write(query, bindings)
 
         # For photos that have the old tag and DO already have the new one,
         # don't worry because the old rels will be deleted when the tag is
@@ -2525,6 +2522,7 @@ class User(ObjectBase):
         self.photodb.caches[User].remove(self.id)
 
     @decorators.required_feature('user.edit')
+    @worms.atomic
     def add_permission(self, permission):
         pairs = {
             'userid': self.id,
@@ -2707,6 +2705,7 @@ class User(ObjectBase):
         return j
 
     @decorators.required_feature('user.edit')
+    @worms.atomic
     def remove_permission(self, permission):
         pairs = {
             'userid': self.id,

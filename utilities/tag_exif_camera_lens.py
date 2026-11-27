@@ -18,7 +18,7 @@ with P.transaction:
     except etiquette.exceptions.NoSuchTag:
         LENS = P.new_tag('lens')
 
-    for photo in P.search(extension=['jpeg', 'jpg'], yield_albums=False):
+    for photo in list(P.search(extension=['jpeg', 'jpg'], yield_albums=False).results):
         if not photo.real_path.exists:
             continue
         exif = imagetools.exifread(photo.real_path)

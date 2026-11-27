@@ -1,9 +1,9 @@
-import gevent
 import flask; from flask import request
 import os
 import random
 import re
 import subprocess
+import time
 import traceback
 import urllib.parse
 
@@ -248,7 +248,7 @@ def post_photo_refresh_metadata_core(photo_ids):
             photo = common.P_photo(photo.id, response_type='json')
             try:
                 photo.reload_metadata()
-                gevent.sleep(0.01)
+                time.sleep(0.01)
             except pathclass.NotFile:
                 flask.abort(404)
 

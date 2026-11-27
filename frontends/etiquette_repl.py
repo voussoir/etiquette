@@ -8,6 +8,7 @@ from voussoirkit import pipeable
 from voussoirkit import vlogging
 
 import etiquette
+log = vlogging.get_logger(__name__, 'erepl')
 
 def easytagger():
     while True:
@@ -54,6 +55,7 @@ def erepl_argparse(args):
             if interactive.getpermission():
                 break
 
+@vlogging.main_decorator(log=log)
 def main(argv):
     parser = argparse.ArgumentParser()
 
